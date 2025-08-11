@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sam Player — HD Playlist Player</title>
+
+<!-- hls.js CDN -->
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.1/dist/hls.min.js"></script>
+
+<!-- Add m3u8-parser for HLS parsing -->
+<script src="https://cdn.jsdelivr.net/npm/m3u8-parser@7.1.0/dist/m3u8-parser.min.js"></script>
+
+<!-- Add ffmpeg.wasm for downloading -->
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+
+<style>
+  :root{
+    --bg:#07142b; --panel:#0b2b48; --accent:#3ec5ff; --muted:#bcd6ea;
+    --card-bg: #071b2c; --glass: rgba(255,255,255,0.03);
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial;}
+  body{background:linear-gradient(180deg,#0b1220,#07142b); color:#eaf6ff; display:flex;align-items:center;justify-content:center;padding:20px;}
+  .app{width:100%;max-width:1200px;border-radius:12px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,0.6);background:linear-gradient(180deg,#071b2c,#041123)}
+  header{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,0.03)}
+  header h1{margin:0;font-size:18px}
+  header .small{color:var(--muted);font-size:13px}
+
+  .layout{display:grid;grid-template-columns:1fr 360px;gap:18px;padding:18px}
+  @media(max-width:980px){ .layout{grid-template-columns:1fr; } }
+
+  /* Player area */
+  .player{
+    display:flex;flex-direction:column;gap:12px;
+  }
+  video#player{
+    width:100%; height:60vh; background:#000; border-radius:8px;
+    outline:none; border:1px solid rgba(255,255,255,0.03);
+  }
+  .controls{display:flex;gap:8px;align-items:center}
+  .controls input[type="text"]{flex:1;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:rgba(255,255,255,0.02);color:inherit}
+  .btn{padding:10px 12px;border-radius:8px;border:none;background:linear-gradient(90deg,var(--accent),#7bdcff);color:#012;cursor:pointer;font-weight:600}
+  .btn.ghost{background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)}
+  .meta{color:var(--muted);font-size:13px}
+  .bar{display:flex;gap:8px;align-items:center}
+
+  /* Sidebar (playlist) */
+  aside{padding:12px;border-left:1px solid rgba(255,255,255,0.03)}
+  .panel{background:rgba(255,255,255,0.02);padding:12px;border-radius:8px;margin-bottom:12px}
+  .playlist{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow:auto;padding-right:6px}
+  .item{display:flex;gap:8px;align-items:center;padding:8px;border-radius:8px;background:rgba(255,255,255,0.01);border:1px solid rgba(255,255,255,0.02)}
+  .item .title{flex:1;color:#eaf6ff;font-size:14px}
+  .small{font-size:12px;color:var(--muted)}
+
+  /* image thumbnails */
+  .img-card{width:100%;height:120px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.03)}
+
+  /* inputs */
+  .row{display:flex;gap:8px;align-items:center}
+  label{font-size:12px;color:var(--muted);margin-bottom:6px;display:block}
+
+  /* subtitles uploader area */
+  .file{display:flex;gap:8px;align-items:center}
+
+  /* export/import */
+  .file-field{display:flex;gap:8px;align-items:center}
+
+  /* diagnostics */
+  .error{color:#ffb3b3;background:rgba(255,0,0,0.06);padding:8px;border-radius:8px}
+  footer{padding:12px 18px;color:var(--muted);font-size:13px;border-top:1px solid rgba(255,255,255,0.02)}
+</style>
+</head>
+<body>
+  <div class="app" role="application" aria-label="Sam HD Player">
+    <header>
+      <h1>Sam Player</h1>
+      <div style="flex:1"></div>
+      <div class="small">Client-side HD playback • Playlist, resume, subtitles • Use only authorized content</div>
+    </header>
+
+    <div class="layout">
+      <!-- Main player -->
+      <main class="player" aria-live="polite">
+        <video id="player" controls playsinline webkit-playsinline preload="metadata"></video>
+
+        <div class="controls" role="region" aria-label="player controls">
+          <input id="urlInput" type="text" placeholder="Paste MP4 or HLS (.m3u8) URL or drop links here">
+          <button id="addBtn" class="btn">Add to Playlist & Play</button>
+          <button id="playPause" class="btn ghost">Play/Pause</button>
+          <button id="fsBtn" class="btn ghost">Fullscreen</button>
+          <button id="downloadBtn" class="btn">Download HD MP4</button>
+        </div>
+
+        <div class="bar">
+          <label style="width:120px">Quality:</label>
+          <select id="qualitySelect" style="padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:rgba(255,255,255,0.02);color:inherit">
+            <option value="auto">Auto</option>
+          </select>
+
+          <label style="margin-left:12px">Speed:</label>
+          <select id="speedSelect" style="padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:rgba(255,255,255,0.02);color:inherit">
+            <option>0.25</option><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option>
+          </select>
+
+          <div style="flex:1"></div>
+          <div id="status" class="meta">Status: idle</div>
+        </div>
+
+        <div class="panel">
+          <div class="row">
+            <label style="flex:1">Add subtitle (SRT/VTT) for current video:</label>
+            <input id="subFile" type="file" accept=".vtt,.srt" />
+            <button id="attachSub" class="btn ghost">Attach</button>
+          </div>
+          <div class="small" id="subInfo">No subtitle attached.</div>
+        </div>
+
+        <div class="panel">
+          <label>Playback position / bookmarks</label>
+          <div class="row" style="gap:8px">
+            <button id="bookmark" class="btn ghost">Save Bookmark</button>
+            <button id="jumpBookmark" class="btn ghost">Resume Bookmark</button>
+            <div style="flex:1"></div>
+            <div class="small">Bookmarks are saved per video URL in localStorage</div>
+          </div>
+        </div>
+
+      </main>
+
+      <!-- Sidebar: playlist, import/export, diagnostics -->
+      <aside>
+        <div class="panel">
+          <label>Playlist</label>
+          <div class="row" style="gap:8px;margin-bottom:8px">
+            <input id="titleInput" type="text" placeholder="Optional title for the URL (or leave blank)">
+            <select id="typeSelect" style="width:140px;padding:8px;border-radius:8px;background:rgba(255,255,255,0.02);color:inherit">
+              <option value="video">Video URL</option>
+              <option value="hls">HLS (.m3u8)</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button id="addNow" class="btn">Add</button>
+            <button id="clearPlaylist" class="btn ghost">Clear</button>
+          </div>
+
+          <div class="playlist" id="playlist"></div>
+
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button id="exportBtn" class="btn ghost">Export JSON</button>
+            <input id="importFile" type="file" accept="application/json" style="display:none">
+            <button id="importBtn" class="btn ghost">Import JSON</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <label>Sample / Signed URL (double-click to load into URL input)</label>
+          <textarea id="sampleArea" rows="3" style="width:100%;padding:8px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.03);color:inherit"></textarea>
+          <div class="small" style="margin-top:8px">Double-click the sample to auto-populate the URL box.</div>
+        </div>
+
+        <div class="panel">
+          <label>Diagnostics</label>
+          <div id="diag" class="small">Ready.</div>
+        </div>
+
+      </aside>
+    </div>
+
+    <footer>
+      <div class="small">Note: Ensure the hosting server permits cross-origin requests (CORS). Signed links must be current. Use only content you have rights to stream.</div>
+    </footer>
+  </div>
+
+<script>
+/*
+  Sam Player - Single-file client HD player.
+  Author: assistant (adapt for your needs)
+  Features: playlist, resume/bookmark, subtitles, HLS quality selection, speed, import/export
+  Updates: Optimized for HD playback with reduced lag; Added HD downloader for highest resolution using ffmpeg.wasm
+*/
+
+/* ---------- State ---------- */
+const player = document.getElementById('player');
+const urlInput = document.getElementById('urlInput');
+const addBtn = document.getElementById('addBtn');
+const addNow = document.getElementById('addNow');
+const titleInput = document.getElementById('titleInput');
+const typeSelect = document.getElementById('typeSelect');
+const playlistEl = document.getElementById('playlist');
+const exportBtn = document.getElementById('exportBtn');
+const importBtn = document.getElementById('importBtn');
+const importFile = document.getElementById('importFile');
+const sampleArea = document.getElementById('sampleArea');
+const statusEl = document.getElementById('status');
+const diagEl = document.getElementById('diag');
+const qualitySelect = document.getElementById('qualitySelect');
+const speedSelect = document.getElementById('speedSelect');
+const playPause = document.getElementById('playPause');
+const fsBtn = document.getElementById('fsBtn');
+const subFile = document.getElementById('subFile');
+const attachSub = document.getElementById('attachSub');
+const subInfo = document.getElementById('subInfo');
+const bookmarkBtn = document.getElementById('bookmark');
+const jumpBookmarkBtn = document.getElementById('jumpBookmark');
+const clearPlaylist = document.getElementById('clearPlaylist');
+const downloadBtn = document.getElementById('downloadBtn');
+
+let hls = null;
+let currentIndex = -1;
+let playlist = []; // items: {url,title,type,subtitleVtt (string base64 or text)} 
+const LS_PLAY_KEY = 'sam_playlist_v1';
+const LS_POS_PREFIX = 'sam_pos_'; // followed by url hash
+const LS_SUB_PREFIX = 'sam_sub_'; // subtitles per url
+
+// Helper - simple hash function for localStorage keys
+function quickHash(s){
+  let h=0; for(let i=0;i<s.length;i++){h=(h<<5)-h+ s.charCodeAt(i);h|=0} return (h>>>0).toString(36);
+}
+
+/* ---------- Initialization ---------- */
+function loadFromStorage(){
+  try{
+    const j = localStorage.getItem(LS_PLAY_KEY);
+    if(j){ playlist = JSON.parse(j); renderPlaylist(); diag('Loaded playlist from storage.'); }
+  }catch(e){ diag('Failed to load playlist: '+e.message); }
+}
+function saveToStorage(){
+  try{ localStorage.setItem(LS_PLAY_KEY, JSON.stringify(playlist)); diag('Playlist saved.'); }catch(e){ diag('Save failed: '+e.message); }
+}
+loadFromStorage();
+
+/* ---------- UI helpers ---------- */
+function diag(msg){ diagEl.textContent = msg; }
+function setStatus(msg){ statusEl.textContent = 'Status: ' + msg; }
+function clearQualityOptions(){ qualitySelect.innerHTML = '<option value="auto">Auto</option>'; }
+
+function mkItemEl(item, idx){
+  const div = document.createElement('div'); div.className='item';
+  const t = document.createElement('div'); t.className='title'; t.textContent = item.title || item.url;
+  t.title = item.url;
+  t.addEventListener('dblclick', ()=> {
+    urlInput.value = item.url; // populate
+    setStatus('URL loaded to input.');
+  });
+
+  const playBtn = document.createElement('button'); playBtn.className='btn ghost'; playBtn.textContent='Play';
+  playBtn.addEventListener('click', ()=> { playIndex(idx); });
+
+  const subBtn = document.createElement('button'); subBtn.className='btn ghost'; subBtn.textContent='Sub';
+  subBtn.addEventListener('click', ()=> {
+    if(item.subtitleVtt){
+      attachSubtitleToPlayer(item.subtitleVtt, item.url);
+      subInfo.textContent = 'Subtitle attached (from playlist).';
+    } else {
+      subInfo.textContent = 'No subtitle in this entry.';
+    }
+  });
+
+  const delBtn = document.createElement('button'); delBtn.className='btn ghost'; delBtn.textContent='Delete';
+  delBtn.addEventListener('click', ()=> {
+    if(currentIndex===idx) stopAndClear();
+    playlist.splice(idx,1); saveToStorage(); renderPlaylist();
+  });
+
+  const upBtn = document.createElement('button'); upBtn.className='btn ghost'; upBtn.textContent='↑';
+  upBtn.addEventListener('click', ()=> {
+    if(idx>0){ const a=playlist[idx-1]; playlist[idx-1]=playlist[idx]; playlist[idx]=a; saveToStorage(); renderPlaylist(); }
+  });
+  const downBtn = document.createElement('button'); downBtn.className='btn ghost'; downBtn.textContent='↓';
+  downBtn.addEventListener('click', ()=> {
+    if(idx<playlist.length-1){ const a=playlist[idx+1]; playlist[idx+1]=playlist[idx]; playlist[idx]=a; saveToStorage(); renderPlaylist(); }
+  });
+
+  const meta = document.createElement('div'); meta.className='small'; meta.textContent = item.type? item.type : 'video';
+
+  const left = document.createElement('div'); left.style.display='flex'; left.style.flexDirection='column'; left.style.gap='6px';
+  left.appendChild(t); left.appendChild(meta);
+
+  const right = document.createElement('div'); right.style.display='flex'; right.style.gap='6px';
+  right.appendChild(playBtn); right.appendChild(subBtn); right.appendChild(upBtn); right.appendChild(downBtn); right.appendChild(delBtn);
+
+  div.appendChild(left); div.appendChild(right);
+  return div;
+}
+
+function renderPlaylist(){
+  playlistEl.innerHTML='';
+  playlist.forEach((it, idx)=> playlistEl.appendChild(mkItemEl(it, idx)));
+  saveToStorage();
+}
+
+/* ---------- Playlist management ---------- */
+addNow.addEventListener('click', ()=> {
+  const url = (urlInput.value || '').trim();
+  if(!url){ diag('No URL to add.'); return; }
+  const title = (titleInput.value||'').trim();
+  const type = typeSelect.value;
+  const item = { url, title, type };
+  playlist.push(item); renderPlaylist(); setStatus('Added to playlist.'); urlInput.value=''; titleInput.value='';
+});
+
+clearPlaylist.addEventListener('click', ()=> {
+  if(!confirm('Clear entire playlist?')) return;
+  playlist=[]; renderPlaylist(); setStatus('Playlist cleared'); 
+});
+
+/* Drag & drop to add a link */
+document.addEventListener('dragover', e=> e.preventDefault());
+document.addEventListener('drop', e=> {
+  e.preventDefault();
+  const url = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text') || '';
+  if(url){
+    urlInput.value = url.trim();
+    setStatus('URL dropped — ready to add');
+  }
+});
+
+/* Import / Export */
+exportBtn.addEventListener('click', ()=> {
+  const blob = new Blob([JSON.stringify(playlist, null, 2)], {type:'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'sam_playlist.json'; a.click();
+});
+importBtn.addEventListener('click', ()=> importFile.click());
+importFile.addEventListener('change', (e)=> {
+  const f = e.target.files[0]; if(!f) return;
+  const r = new FileReader();
+  r.onload = ()=> {
+    try{
+      const j = JSON.parse(r.result);
+      if(Array.isArray(j)){ playlist = j; renderPlaylist(); setStatus('Imported playlist.'); }
+      else setStatus('Invalid JSON file.');
+    }catch(err){ setStatus('Import error: '+err.message); }
+  };
+  r.readAsText(f);
+});
+
+/* ---------- Play control ---------- */
+function stopAndClear(){
+  if(hls){ try{ hls.destroy(); }catch(e){} hls=null; }
+  player.pause(); player.removeAttribute('src'); player.load();
+  currentIndex = -1;
+  clearQualityOptions();
+}
+
+async function playIndex(i){
+  if(i<0 || i>=playlist.length) return;
+  const item = playlist[i];
+  currentIndex = i;
+  setStatus('Loading...');
+  appendLog('Playing: ' + (item.title || item.url));
+  playUrl(item.url, item);
+  // if playlist entry has subtitle stored in LS from earlier, attach
+  const storedSub = localStorage.getItem(LS_SUB_PREFIX + quickHash(item.url));
+  if(storedSub){
+    attachSubtitleToPlayer(storedSub, item.url);
+    subInfo.textContent = 'Subtitle attached (from local storage).';
+  } else {
+    subInfo.textContent = 'No subtitle attached.';
+  }
+}
+
+addBtn.addEventListener('click', ()=> {
+  const url = (urlInput.value||'').trim();
+  if(!url) { diag('No URL provided.'); return; }
+  const title = (titleInput.value||'').trim();
+  const item = { url, title, type: typeSelect.value };
+  playlist.push(item); renderPlaylist();
+  const idx = playlist.length - 1;
+  playIndex(idx);
+  urlInput.value = ''; titleInput.value = '';
+});
+
+/* ---------- Core: play URL (HLS or MP4) ---------- */
+async function playUrl(url, meta){
+  // Clean previous
+  if(hls){ try{ hls.destroy(); }catch(e){} hls=null; }
+  player.pause();
+  player.removeAttribute('src'); player.load();
+  clearQualityOptions();
+  setStatus('resolving source...');
+
+  // detect HLS
+  const isHls = url.includes('.m3u8') || url.toLowerCase().includes('application/vnd.apple.mpegurl') || url.toLowerCase().includes('m3u8');
+  const token = ''; // no token needed; if you use a token, you'd put as Authorization header in fetch/Proxy (not here)
+  try {
+    if(isHls && Hls.isSupported()){
+      hls = new Hls({
+        lowLatencyMode: true,
+        enableWorker: true,
+        maxBufferLength: 15,
+        maxMaxBufferLength: 30,
+        backBufferLength: 60,
+      });
+      hls.attachMedia(player);
+      hls.on(Hls.Events.MEDIA_ATTACHED, ()=> {
+        setStatus('HLS attached — loading manifest');
+        hls.loadSource(url);
+      });
+      hls.on(Hls.Events.MANIFEST_PARSED, (evt,data)=> {
+        setStatus('manifest parsed: ' + (data.levels?.length || 0) + ' levels');
+        // Force highest quality by default
+        if (data.levels.length > 0) {
+          hls.currentLevel = data.levels.length - 1;
+        }
+        populateQualityList();
+        player.play().catch(()=> setStatus('Autoplay blocked — press play'));
+      });
+      hls.on(Hls.Events.ERROR, (event, data)=> {
+        console.error('HLS error', data);
+        setStatus('HLS error: ' + (data.details || data.type || 'unknown'));
+        diag('HLS error: ' + JSON.stringify(data).slice(0,400));
+      });
+    } else {
+      // native playback (mp4 or simple direct stream)
+      player.src = url;
+      player.crossOrigin = 'anonymous';
+      try{
+        await player.play();
+        setStatus('playing (native)');
+      }catch(e){
+        setStatus('playback blocked or failed: ' + e.message);
+      }
+    }
+  } catch(e){
+    setStatus('Error loading source: ' + e.message);
+    diag('Load error: ' + e.stack);
+  }
+}
+
+/* Quality handling */
+function populateQualityList(){
+  if(!hls) return;
+  clearQualityOptions();
+  const levels = hls.levels || [];
+  if(levels.length <= 1) return;
+  // add Auto
+  const autoOption = document.createElement('option'); autoOption.value = 'auto'; autoOption.textContent = 'Auto';
+  qualitySelect.appendChild(autoOption);
+  levels.forEach((lvl, idx)=>{
+    const label = (lvl.height? (lvl.height+'p') : (lvl.bitrate? Math.round(lvl.bitrate/1000)+' kbps':'level '+idx));
+    const opt = document.createElement('option'); opt.value = idx; opt.textContent = label;
+    if (idx === levels.length - 1) opt.selected = true; // Select highest by default
+    qualitySelect.appendChild(opt);
+  });
+  qualitySelect.addEventListener('change', ()=>{
+    const v = qualitySelect.value;
+    if(!hls) return;
+    if(v === 'auto') hls.currentLevel = -1; // auto
+    else hls.currentLevel = parseInt(v);
+    diag('Quality set to ' + v);
+  });
+}
+
+/* ---------- Subtitles ---------- */
+attachSub.addEventListener('click', ()=> {
+  const file = subFile.files[0];
+  if(!file){ subInfo.textContent = 'No file selected.'; return; }
+  const reader = new FileReader();
+  reader.onload = ()=> {
+    const text = reader.result;
+    let vtt;
+    if(file.name.toLowerCase().endsWith('.srt')){
+      vtt = srt2vtt(text);
+    } else {
+      vtt = text; // assume vtt
+    }
+    // Attach to current playing url if exists
+    const url = (currentIndex>=0 && playlist[currentIndex])? playlist[currentIndex].url : null;
+    if(!url){ subInfo.textContent = 'No video playing to attach subtitle.'; return; }
+    // store in localStorage per url hash
+    const key = LS_SUB_PREFIX + quickHash(url);
+    try{ localStorage.setItem(key, vtt); subInfo.textContent = 'Subtitle attached and saved locally.'; }catch(e){ subInfo.textContent = 'Failed to save subtitle: '+e.message; }
+    attachSubtitleToPlayer(vtt, url);
+  };
+  reader.readAsText(file);
+});
+
+function attachSubtitleToPlayer(vttText, urlKey){
+  // remove existing text tracks
+  for(let i = player.textTracks.length - 1; i >=0; i--){
+    player.removeChild(player.querySelectorAll('track')[i]);
+  }
+  // create blob and attach
+  const blob = new Blob([vttText], {type: 'text/vtt'});
+  const src = URL.createObjectURL(blob);
+  const track = document.createElement('track');
+  track.kind = 'subtitles';
+  track.label = 'Custom subtitles';
+  track.src = src;
+  track.default = true;
+  player.appendChild(track);
+  // ensure it loads
+  track.addEventListener('load', ()=> { track.mode = 'showing'; player.textTracks[0].mode = 'showing'; });
+}
+
+/* simple SRT -> VTT converter */
+function srt2vtt(srt){
+  // naive conversion: add VTT header and convert timestamps
+  const lines = srt.replace(/\r/g,'').split('\n');
+  let vtt = 'WEBVTT\n\n';
+  for(let i=0;i<lines.length;i++){
+    let line = lines[i];
+    // convert timestamp line "00:00:01,000 --> 00:00:03,000" to "00:00:01.000 --> 00:00:03.000"
+    if(line.indexOf('-->') !== -1){
+      line = line.replace(/,/g, '.');
+    }
+    vtt += line + '\n';
+  }
+  return vtt;
+}
+
+/* ---------- Bookmarks / resume ---------- */
+bookmarkBtn.addEventListener('click', ()=> {
+  const url = (currentIndex>=0 && playlist[currentIndex])? playlist[currentIndex].url : null;
+  if(!url){ diag('No video playing to bookmark.'); return; }
+  const pos = player.currentTime || 0;
+  try{
+    localStorage.setItem(LS_POS_PREFIX + quickHash(url), String(pos));
+    setStatus('Bookmark saved at ' + formatTime(pos));
+  }catch(e){ diag('Bookmark save failed: '+e.message); }
+});
+jumpBookmarkBtn.addEventListener('click', ()=> {
+  const url = (currentIndex>=0 && playlist[currentIndex])? playlist[currentIndex].url: null;
+  if(!url){ diag('No video selected.'); return; }
+  const v = localStorage.getItem(LS_POS_PREFIX + quickHash(url));
+  if(!v) { diag('No bookmark for this video.'); return; }
+  player.currentTime = parseFloat(v); setStatus('Resumed to ' + formatTime(player.currentTime));
+});
+
+/* Save periodic position while playing (for resume) */
+player.addEventListener('timeupdate', ()=> {
+  if(currentIndex<0) return;
+  const url = playlist[currentIndex].url;
+  try{ localStorage.setItem(LS_POS_PREFIX + quickHash(url), String(player.currentTime)); }catch(e){}
+});
+
+/* Load sample area double-click to auto populate */
+sampleArea.addEventListener('dblclick', ()=> { urlInput.value = sampleArea.value.trim(); setStatus('Sample loaded to URL input'); });
+
+/* Add keyboard shortcuts */
+document.addEventListener('keydown', (e)=> {
+  if(e.key === ' ' && document.activeElement !== urlInput && document.activeElement !== titleInput){
+    e.preventDefault();
+    if(player.paused) player.play(); else player.pause();
+  } else if(e.key === 'f'){ // fullscreen
+    toggleFullscreen();
+  } else if(e.key === 'ArrowRight'){ player.currentTime += 5; }
+  else if(e.key === 'ArrowLeft'){ player.currentTime -= 5; }
+});
+
+/* Play/pause and fullscreen UI */
+playPause.addEventListener('click', ()=> { if(player.paused) player.play(); else player.pause(); });
+fsBtn.addEventListener('click', toggleFullscreen);
+function toggleFullscreen(){
+  if(!document.fullscreenElement) player.requestFullscreen?.() || document.documentElement.requestFullscreen?.();
+  else document.exitFullscreen?.();
+}
+
+/* format time */
+function formatTime(s){
+  s = Math.floor(s || 0);
+  const h = Math.floor(s/3600); const m = Math.floor((s%3600)/60); const sec = s%60;
+  return (h? (h+':') : '') + (m<10 && h? '0'+m : m) + ':' + (sec<10? '0'+sec : sec);
+}
+
+/* set playback speed */
+speedSelect.addEventListener('change', ()=> { player.playbackRate = parseFloat(speedSelect.value || 1); });
+
+/* autoplay next in playlist when current ends */
+player.addEventListener('ended', ()=> {
+  if(currentIndex+1 < playlist.length) playIndex(currentIndex+1);
+});
+
+/* show play/pause state */
+player.addEventListener('play', ()=> setStatus('playing'));
+player.addEventListener('pause', ()=> setStatus('paused'));
+
+/* small logging area */
+function appendLog(msg){ diag(new Date().toLocaleTimeString() + ' — ' + msg); }
+
+/* ---------- Utilities for user experience ---------- */
+/* When selecting a manual quality, we already set via hls.currentLevel.
+   We ensure qualitySelect shows auto by default. */
+clearQualityOptions();
+
+/* ---------- Page convenience: load on enter key when focus in URL input ---------- */
+urlInput.addEventListener('keydown', (e)=> { if(e.key === 'Enter'){ addToPlaylistFromInputAndPlay(); }});
+function addToPlaylistFromInputAndPlay(){ const url = (urlInput.value||'').trim(); if(!url) return; const title = (titleInput.value||'').trim(); const it = { url, title, type: typeSelect.value }; playlist.push(it); renderPlaylist(); playIndex(playlist.length-1); urlInput.value=''; titleInput.value=''; }
+
+/* Bind add button */
+addBtn.addEventListener('click', addToPlaylistFromInputAndPlay);
+
+/* ---------- File drop support onto the page to accept local MP4 files (optional) ---------- */
+/* When users drop a File (mp4) we'll create an object URL and add to playlist */
+document.addEventListener('drop', (e)=> {
+  e.preventDefault();
+  if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){
+    for(const f of e.dataTransfer.files){
+      if(f.type.startsWith('video/')){
+        const url = URL.createObjectURL(f);
+        const it = { url, title: f.name, type: 'local' };
+        playlist.push(it); renderPlaylist();
+        diag('Local file added to playlist (object URL). Note: object URLs are session-only.');
+      }
+    }
+  }
+});
+document.addEventListener('dragover', e=> e.preventDefault());
+
+/* ---------- initial sample value (for convenience) ---------- */
+sampleArea.value = "https://web.wootly.ch/source?id=89eeb92439550ad2a386172852b03990d7f67c9f&sig=GUtFvHG5AxsJGD0Vlqa6oQ&expire=1754941768&ofs=11&usr=194375";
+
+/* ---------- load stored playlist at startup ---------- */
+renderPlaylist();
+setStatus('ready');
+
+/* ---------- HD Downloader using ffmpeg.wasm ---------- */
+let ffmpegInstance = null;
+
+async function toBlobURL(url, mimeType) {
+  const response = await fetch(url);
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+}
+
+async function getFFmpeg() {
+  if (ffmpegInstance) return ffmpegInstance;
+  const { FFmpeg } = FFmpegModule; // From the umd script
+  ffmpegInstance = new FFmpeg();
+  ffmpegInstance.on('log', ({ message }) => {
+    console.log(message);
+    diag(message);
+  });
+  ffmpegInstance.on('progress', ({ progress }) => {
+    setStatus(`Download/Convert progress: ${(progress * 100).toFixed(2)}%`);
+  });
+  const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd';
+  await ffmpegInstance.load({
+    coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
+    wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
+  });
+  return ffmpegInstance;
+}
+
+downloadBtn.addEventListener('click', async () => {
+  if (currentIndex < 0) {
+    diag('No video selected for download.');
+    return;
+  }
+  const item = playlist[currentIndex];
+  const url = item.url;
+  const isHls = url.includes('.m3u8') || url.toLowerCase().includes('m3u8');
+  setStatus('Preparing HD download...');
+
+  try {
+    const ff = await getFFmpeg();
+
+    if (!isHls) {
+      // For MP4, simple download
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = (item.title || 'video') + '.mp4';
+      a.click();
+      setStatus('Download started (direct MP4)');
+      return;
+    }
+
+    // For HLS, fetch master m3u8
+    let response = await fetch(url);
+    if (!response.ok) throw new Error('Failed to fetch m3u8');
+    let text = await response.text();
+
+    // Parse m3u8
+    const parser = new m3u8Parser.Parser();
+    parser.push(text);
+    parser.flush();
+
+    let inputUrl = url;
+    if (parser.manifest.playlists && parser.manifest.playlists.length > 0) {
+      // Select highest bitrate variant
+      let maxBitrate = 0;
+      let highestUri = null;
+      parser.manifest.playlists.forEach((pl) => {
+        if (pl.attributes.BANDWIDTH > maxBitrate) {
+          maxBitrate = pl.attributes.BANDWIDTH;
+          highestUri = pl.uri;
+        }
+      });
+      if (highestUri) {
+        inputUrl = new URL(highestUri, url).href;
+        response = await fetch(inputUrl);
+        if (!response.ok) throw new Error('Failed to fetch variant m3u8');
+        text = await response.text();
+      }
+    }
+
+    // Write m3u8 content to ffmpeg FS
+    await ff.writeFile('input.m3u8', text);
+
+    // Convert to MP4
+    setStatus('Converting HLS to MP4 (highest resolution)...');
+    await ff.exec(['-i', 'input.m3u8', '-c', 'copy', '-bsf:a', 'aac_adtstoasc', 'output.mp4']);
+
+    // Read and download
+    const data = await ff.readFile('output.mp4');
+    const blob = new Blob([data.buffer], { type: 'video/mp4' });
+    const dUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dUrl;
+    a.download = (item.title || 'video') + '_hd.mp4';
+    a.click();
+    URL.revokeObjectURL(dUrl);
+
+    setStatus('HD Download complete');
+  } catch (e) {
+    setStatus('Download failed: ' + e.message);
+    diag('Error: ' + e.stack);
+  }
+});
+
+/* ---------- End of file ---------- */
+</script>
+</body>
+</html>
